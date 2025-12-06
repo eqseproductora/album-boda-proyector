@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Proyector de Fotos - Boda</title>
+    <!-- Carga de Tailwind CSS (se utiliza para utilidades básicas) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Estilos para el fondo negro puro y centrado de contenido */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #000000; /* Fondo negro puro */
+            color: #f3f4f6;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0;
+            overflow: hidden; /* Oculta cualquier barra de desplazamiento */
+        }
+        #photo-display-container {
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #current-photo {
+            /* Asegura que la imagen cubra o contenga la pantalla sin distorsionar */
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain; /* Mantiene la relación de aspecto sin recortar */
+            transition: opacity 1s ease-in-out;
+        }
+        .loader {
+            border-top-color: #3b82f6;
+            -webkit-animation: spin 1s linear infinite;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Contenedor principal del proyector de fotos (ocupa toda la pantalla) -->
+    <div id="photo-display-container">
+        
+        <!-- Imagen que se muestra -->
+        <img id="current-photo" src="https://placehold.co/1000x800/000000/ffffff?text=Cargando..." alt="Foto de la Boda" class="opacity-0">
+        
+        <!-- Mensaje de carga o sin fotos (centrado en la pantalla) -->
+        <div id="initial-message" class="absolute inset-0 flex flex-col items-center justify-center bg-black/90 text-gray-300 text-2xl font-semibold p-4">
+            <span id="loading-spinner" class="loader ease-linear rounded-full border-4 border-t-4 border-gray-500 h-12 w-12 mr-3 mb-3"></span>
+            <span id="message-text" class="text-center">Conectando...</span>
+        </div>
+    </div>
+
+    <!-- Scripts de Firebase y Apps Script -->
+    <script type="module">
+        // Importaciones de Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, setDoc, arrayUnion, Timestamp, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // =========================================================================
+        //  1. CONFIGURACIÓN DE FIREBASE (¡YA INCRUSTADA!)
+        // =========================================================================
+        const firebaseConfig = {
+            apiKey: "AIzaSyDUToiwZx4f6sI0DrYQt9kdNT-jlxlKeys",
+            authDomain: "proyeccion-boda.firebaseapp.com",
+            projectId: "proyeccion-boda",
+            storageBucket: "proyeccion-boda.firebasestorage.app",
+            messagingSenderId: "163164812654",
+            appId: "1:163164812654:web:ffa2b0042f19f1fa0d7d7f"
+        };
+        // =========================================================================
+
+        // --- Configuración de Variables Globales ---
+        const appId = 'album-boda-fotos';
+        const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxogTHpV9J3tTxCb8MSnHPtA2UxgwaDXD6ysfx8jUrs7mJefergNiuZ1Hf6nofbX6U/exec";
+        const SLIDESHOW_INTERVAL = 5000; // 5 segundos por foto
+
+        // Inicialización
+        let app, db, auth;
+        const currentPhotoEl = document.getElementById('current-photo');
+        const initialMessageContainer = document.getElementById('initial-message');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const messageTextEl = document.getElementById('message-text');
+
+        try {
+            app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+            messageTextEl.textContent = "Conectando...";
+        } catch (e) {
+            console.error(e);
+            messageTextEl.textContent = "Error de configuración.";
+            messageTextEl.classList.add('text-red-500');
+        }
+        
+        // Estado de la aplicación
+        let photos = [];
+        let currentIndex = 0;
+        let isAuthReady = false;
+        let slideshowTimer = null; 
+        
+        // --- Referencia al Documento de Firestore ---
+        const PHOTO_DOC_REF_PATH = ["artifacts", appId, "public", "data", "photos", "list"];
+
+        // --- Funciones de Utilidad ---
+        
+        function startSlideshow() {
+            if (slideshowTimer) clearInterval(slideshowTimer);
+            if (photos.length > 1) {
+                slideshowTimer = setInterval(() => {
+                    currentIndex = (currentIndex + 1) % photos.length;
+                    displayCurrentPhoto();
+                }, SLIDESHOW_INTERVAL);
+            }
+        }
+
+        function updateUI(newPhotos) {
+            // Ordenar por timestamp (más reciente primero)
+            photos = newPhotos.sort((a, b) => (a.timestamp?.toMillis() || 0) - (b.timestamp?.toMillis() || 0)); 
+            
+            if (photos.length === 0) {
+                currentIndex = 0;
+                currentPhotoEl.classList.remove('opacity-100');
+                currentPhotoEl.classList.add('opacity-0');
+                messageTextEl.textContent = "Esperando fotos...";
+                initialMessageContainer.classList.remove('hidden', 'opacity-0');
+                if (slideshowTimer) clearInterval(slideshowTimer);
+            } else {
+                initialMessageContainer.classList.add('hidden', 'opacity-0');
+
+                if (currentIndex >= photos.length) {
+                    currentIndex = 0; 
+                }
+                
+                // Si no hay slideshow corriendo, iniciarlo o mostrar la foto
+                if (!slideshowTimer) {
+                    displayCurrentPhoto();
+                    startSlideshow();
+                } else {
+                    // Si llega una foto nueva (está en el índice 0), saltar a ella
+                    currentIndex = 0;
+                    displayCurrentPhoto();
+                    // Reiniciar el timer para darle tiempo completo
+                    if (slideshowTimer) clearInterval(slideshowTimer);
+                    startSlideshow();
+                }
+            }
+        }
+
+        function displayCurrentPhoto() {
+            if (photos.length === 0) return;
+
+            const photoData = photos[currentIndex];
+            const url = photoData.url;
+            
+            // Fade Out
+            currentPhotoEl.classList.remove('opacity-100');
+            currentPhotoEl.classList.add('opacity-0');
+
+            const tempImg = new Image();
+            tempImg.onload = () => {
+                currentPhotoEl.src = url;
+                
+                // Fade In
+                setTimeout(() => {
+                    currentPhotoEl.classList.add('opacity-100');
+                    currentPhotoEl.classList.remove('opacity-0');
+                }, 100); 
+            };
+            tempImg.onerror = () => {
+                console.error("Error carga imagen:", url);
+                // Si falla, saltar a la siguiente
+                if (photos.length > 1) {
+                     currentIndex = (currentIndex + 1) % photos.length;
+                     setTimeout(displayCurrentPhoto, 1000);
+                }
+            };
+            tempImg.src = url;
+        }
+
+        // --- Manejo de la Recepción de Datos de Apps Script ---
+        window.handleAppsScriptData = async (event) => {
+            if (!event.url) return;
+            try {
+                const docRef = doc(db, ...PHOTO_DOC_REF_PATH);
+                const docSnap = await getDoc(docRef);
+                const newEntry = { url: event.url, userId: 'Invitado', timestamp: Timestamp.now() };
+                
+                if (docSnap.exists()) {
+                    await setDoc(docRef, { items: arrayUnion(newEntry) }, { merge: true });
+                } else {
+                    await setDoc(docRef, { items: [newEntry] });
+                }
+            } catch (e) { console.error("Error Firestore:", e); }
+        };
+
+        // --- Flujo de Autenticación ---
+
+        onAuthStateChanged(auth, async (user) => {
+            if (!user) {
+                try {
+                    await signInAnonymously(auth);
+                } catch (error) {
+                    console.error("Error Auth:", error);
+                    messageTextEl.textContent = "Error de autenticación.";
+                    return;
+                }
+            }
+            isAuthReady = true;
+            startPhotoListener();
+        });
+
+        function startPhotoListener() {
+            if (!isAuthReady) return;
+
+            const photoDocRef = doc(db, ...PHOTO_DOC_REF_PATH);
+            
+            loadingSpinner.classList.remove('hidden');
+            messageTextEl.textContent = "Conectando...";
+
+            const unsubscribe = onSnapshot(photoDocRef, (docSnapshot) => {
+                loadingSpinner.classList.add('hidden');
+                
+                if (docSnapshot.exists() && docSnapshot.data().items && Array.isArray(docSnapshot.data().items)) {
+                    updateUI(docSnapshot.data().items);
+                } else {
+                    updateUI([]);
+                    messageTextEl.textContent = "Esperando la primera foto...";
+                    initialMessageContainer.classList.remove('hidden');
+                }
+            }, (error) => {
+                console.error("Error Firestore:", error);
+                messageTextEl.innerHTML = `ERROR DE PERMISOS:<br>Verifica las Reglas en la consola de Firebase.`;
+                messageTextEl.classList.add("text-red-600");
+                initialMessageContainer.classList.remove('hidden');
+                loadingSpinner.classList.add('hidden');
+            });
+        }
+    </script>
+</body>
+</html>
